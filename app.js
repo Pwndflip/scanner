@@ -60,6 +60,7 @@ function startScan(){if(canLive)openCamera();else $('fCam').click()}
 async function importFiles(files){
   files=[...files].filter(f=>/^image\//.test(f.type)||/\.(jpe?g|png|webp|heic)$/i.test(f.name));if(!files.length)return;
   let miss=0;
+  if(!CV){busy(true,'Erkennung wird geladen …');await Promise.race([cvReady,sleep(15000)])}
   for(let i=0;i<files.length;i++){busy(true,files.length>1?`Seite ${i+1} von ${files.length} wird verbessert …`:'Seite wird verbessert …');await sleep(30);
     try{const src=await loadImage(files[i]);const d=detect(src);if(!d.found)miss++;await makePage(src,d.quad,d.found)}catch(e){toast(e.message)}}
   busy(false);openReview();
@@ -72,7 +73,7 @@ $('fGal').addEventListener('change',e=>{importFiles(e.target.files);e.target.val
 const vid=$('vid'),ov=$('camOv'),octx=ov.getContext('2d');
 const sigC=document.createElement('canvas');sigC.width=16;sigC.height=12;const sigX=sigC.getContext('2d',{willReadFrequently:true});
 let stream=null,live=false,hist=[],armed=true,capSig=null,lost=0,capturing=false,lastQuad=null;
-const NEED=8;
+const NEED=12;
 function sig(){sigX.drawImage(vid,0,0,16,12);const d=sigX.getImageData(0,0,16,12).data,o=new Float32Array(192);for(let i=0;i<192;i++)o[i]=(d[i*4]+d[i*4+1]+d[i*4+2])/3;return o}
 const sigDiff=(a,b)=>{let s=0;for(let i=0;i<a.length;i++)s+=Math.abs(a[i]-b[i]);return s/a.length};
 function status(t){const e=$('camSt');if(e.textContent!==t)e.textContent=t}
@@ -108,7 +109,7 @@ function drawOv(q,prog){
 function tick(){
   if(!live)return;
   if(vid.readyState>=2&&vid.videoWidth&&!capturing){
-    const d=detect(vid,240,true);
+    const d=detect(vid,{live:true});
     if(!armed){const s=sig();if(capSig&&sigDiff(s,capSig)>16)armed=true}
     if(!d.found){lost++;hist=[];lastQuad=null;drawOv(null,0);
       if(lost>3&&!armed){armed=true}
@@ -129,6 +130,7 @@ async function capture(manual){
   capSig=sig();armed=false;hist=[];
   const lq=lastQuad;
   status('Seite wird verbessert …');await sleep(30);
+  if(!CV){status('Erkennung wird geladen …');await Promise.race([cvReady,sleep(15000)])}
   c=fit(c,3000);const sc=c.width/vid.videoWidth;
   let d=detect(c);
   if(!d.found&&lq)d={quad:lq.map(p=>[p[0]*sc,p[1]*sc]),found:true};

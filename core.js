@@ -70,7 +70,7 @@ function orderQuad(q){ // tl,tr,br,bl
   let k=0;for(let i=1;i<4;i++)if(s[i][0]+s[i][1]<s[k][0]+s[k][1])k=i;
   return [0,1,2,3].map(i=>s[(k+i)%4]);
 }
-function detect(src,size=420,live=false){
+function detectFast(src,size=420,live=false,retAll=false){
   const W=src.width||src.videoWidth,Hh=src.height||src.videoHeight,sc=Math.min(1,size/Math.max(W,Hh));
   const w=Math.max(8,Math.round(W*sc)),h=Math.max(8,Math.round(Hh*sc));
   const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d',{willReadFrequently:true});
@@ -109,6 +109,7 @@ function detect(src,size=420,live=false){
     const r=new Uint8Array(tot);for(let i=0;i<tot;i++)r[i]=seen[i]?0:1;
     consider(r,'kante');
   }
+  if(retAll)return cands.map(c=>({q:c.q.map(p=>[p[0]/sc,p[1]/sc]),tag:c.tag}));
   if(!cands.length)return {quad:fullQuad(W,Hh,.04),found:false};
   cands.sort((a,b)=>b.score-a.score);
   const oq=orderQuad(cands[0].q),cx=oq.reduce((s,p)=>s+p[0],0)/4,cy=oq.reduce((s,p)=>s+p[1],0)/4;
@@ -128,7 +129,9 @@ function homography(from,to){const A=[],b=[];
   const h=solve(A,b);return [...h,1]}
 const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 function warp(src,q){
-  let ow=Math.max(dist(q[0],q[1]),dist(q[3],q[2])),oh=Math.max(dist(q[0],q[3]),dist(q[1],q[2]));
+  const r=(typeof pageAspect==='function')?pageAspect(q,src.width,src.height):(dist(q[0],q[1])+dist(q[3],q[2]))/(dist(q[0],q[3])+dist(q[1],q[2]));
+  const ed=Math.max(dist(q[0],q[1]),dist(q[3],q[2]),dist(q[0],q[3]),dist(q[1],q[2]));
+  let ow=r>=1?ed:ed*r,oh=r>=1?ed/r:ed;
   const s=Math.min(2200/Math.max(ow,oh),1.6);ow=Math.max(1,Math.round(ow*s));oh=Math.max(1,Math.round(oh*s));
   const H=homography([[0,0],[ow,0],[ow,oh],[0,oh]],q);
   const sd=src.getContext('2d',{willReadFrequently:true}).getImageData(0,0,src.width,src.height),S=sd.data,SW=src.width,SH=src.height;
@@ -152,24 +155,33 @@ function enhance(c){
   const w=c.width,h=c.height,x=c.getContext('2d',{willReadFrequently:true}),id=x.getImageData(0,0,w,h),D=id.data;
   // Hintergrund (Papierhelligkeit) grob schätzen: Maximum in Kacheln, dann glätten
   const s=Math.max(1,Math.round(Math.max(w,h)/160)),sw=Math.ceil(w/s),sh=Math.ceil(h/s),g=new Uint8Array(sw*sh),st=Math.max(1,s>>1);
-  for(let y=0;y<sh;y++)for(let xx=0;xx<sw;xx++){let m=0;
-    for(let yy=y*s;yy<Math.min(h,y*s+s);yy+=st)for(let x2=xx*s;x2<Math.min(w,xx*s+s);x2+=st){const j=(yy*w+x2)*4,v=(D[j]+D[j+1]+D[j+2])/3;if(v>m)m=v}
-    g[y*sw+xx]=m}
-  const mf=new Float32Array(sw*sh),r=4;
-  for(let y=0;y<sh;y++)for(let xx=0;xx<sw;xx++){let m=0;for(let dy=-r;dy<=r;dy++){const yy=y+dy;if(yy<0||yy>=sh)continue;for(let dx=-r;dx<=r;dx++){const x2=xx+dx;if(x2<0||x2>=sw)continue;const v=g[yy*sw+x2];if(v>m)m=v}}mf[y*sw+xx]=m}
-  const bg=boxBlur(boxBlur(mf,sw,sh,3),sw,sh,3);
+  const ch=new Uint8Array(sw*sh);
+  for(let y=0;y<sh;y++)for(let xx=0;xx<sw;xx++){let m=0,c=0;
+    for(let yy=y*s;yy<Math.min(h,y*s+s);yy+=st)for(let x2=xx*s;x2<Math.min(w,xx*s+s);x2+=st){const j=(yy*w+x2)*4,v=(D[j]+D[j+1]+D[j+2])/3;if(v>m){m=v;c=Math.max(D[j],D[j+1],D[j+2])-Math.min(D[j],D[j+1],D[j+2])}}
+    g[y*sw+xx]=m;ch[y*sw+xx]=Math.min(255,c)}
+  // Nur papierartige Kacheln (hell, kaum Farbe) zählen; Bilder/Farbflächen werden von den Nachbarn aufgefüllt
+  const srt=Array.from(g).sort((p,q)=>p-q),lvl=srt[Math.floor(srt.length*.9)]||255;
+  const mf=new Float32Array(sw*sh),ok=new Uint8Array(sw*sh);
+  for(let i=0;i<mf.length;i++){ok[i]=(g[i]>lvl*.72&&ch[i]<45)?1:0;mf[i]=ok[i]?g[i]:0}
+  for(let it=0;it<200;it++){let left=0;const nm=mf.slice(),no=ok.slice();
+    for(let y=0;y<sh;y++)for(let xx=0;xx<sw;xx++){const i=y*sw+xx;if(ok[i])continue;let sum=0,n=0;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const yy=y+dy,x2=xx+dx;if(yy<0||yy>=sh||x2<0||x2>=sw)continue;const k=yy*sw+x2;if(ok[k]){sum+=mf[k];n++}}
+      if(n){nm[i]=sum/n;no[i]=1}else left++}
+    mf.set(nm);ok.set(no);if(!left)break}
+  for(let i=0;i<mf.length;i++)if(!ok[i])mf[i]=lvl;
+  const bg=boxBlur(boxBlur(mf,sw,sh,2),sw,sh,2);
   // leichte Schärfung über Helligkeit
   const L=new Float32Array(w*h);for(let i=0,j=0;i<L.length;i++,j+=4)L[i]=D[j]*.299+D[j+1]*.587+D[j+2]*.114;
   const Lb=boxBlur(L,w,h,1);
-  const lut=new Uint8Array(512);for(let i=0;i<512;i++){let v=(i/2-45)/(225-45);v=Math.max(0,Math.min(1,v));v=Math.pow(v,1.35);lut[i]=Math.round(v*255)}
+  const lut=new Uint8Array(512);for(let i=0;i<512;i++){let v=(i/2-20)/(238-20);v=Math.max(0,Math.min(1,v));v=Math.pow(v,1.12);lut[i]=Math.round(v*255)}
   for(let y=0;y<h;y++){const gy=Math.min(sh-1,y/s),y0=gy|0,y1=Math.min(sh-1,y0+1),fy=gy-y0;
     for(let xx=0;xx<w;xx++){const gx=Math.min(sw-1,xx/s),x0=gx|0,x1=Math.min(sw-1,x0+1),fx=gx-x0;
       const b=Math.max(50,(bg[y0*sw+x0]*(1-fx)+bg[y0*sw+x1]*fx)*(1-fy)+(bg[y1*sw+x0]*(1-fx)+bg[y1*sw+x1]*fx)*fy);
-      const i=y*w+xx,j=i*4,sh2=(L[i]-Lb[i])*.8,k=255/b;
+      const i=y*w+xx,j=i*4,sh2=(L[i]-Lb[i])*.5,k=255/b;
       let R=(D[j]+sh2)*k,G=(D[j+1]+sh2)*k,B=(D[j+2]+sh2)*k;
       // fast weiße, kaum farbige Stellen ganz weiß; Grautöne neutral
       const mx=Math.max(R,G,B),mn=Math.min(R,G,B);
-      if(mx-mn<28){const m=(R+G+B)/3;R=G=B=m}
+      {const m=(R+G+B)/3;if(mx-mn<24){R=G=B=m}else{R=m+(R-m)*.7;G=m+(G-m)*.7;B=m+(B-m)*.7}}
       D[j]=lut[Math.max(0,Math.min(511,R*2|0))];D[j+1]=lut[Math.max(0,Math.min(511,G*2|0))];D[j+2]=lut[Math.max(0,Math.min(511,B*2|0))]}}
   x.putImageData(id,0,0);return c;
 }
