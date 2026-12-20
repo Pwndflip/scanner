@@ -5,7 +5,8 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const inFrame=(()=>{try{return window.top!==window}catch(e){return true}})();
 const canLive=!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)&&!inFrame;
 let pages=[];        // {id, src:canvas|null, srcBlob, quad, rot, jpg:Blob, w, h, url}
-let dl=null, pdfJob=null;
+let dl=null, pdfJob=null, outJob=null;
+function invalidate(){pdfJob=null;outJob=null}
 
 /* ---------- kleine Helfer ---------- */
 function toast(t,ms=2800){const e=$('toast');e.textContent=t;e.classList.remove('hid');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.add('hid'),ms)}
@@ -32,7 +33,7 @@ async function restore(){const all=await st('all');if(!all||!all.length)return;a
 /* ---------- Seite verarbeiten ---------- */
 async function makePage(src,quad,found){
   const p={id:newId(),t:Date.now()+pages.length,src,quad,rot:0,found};
-  await finishPage(p);pages.push(p);persist(p);pdfJob=null;return p;
+  await finishPage(p);pages.push(p);persist(p);invalidate();return p;
 }
 async function finishPage(p){
   const out=processPage(p.src,p.quad,p.rot);
@@ -80,7 +81,21 @@ function status(t){const e=$('camSt');if(e.textContent!==t)e.textContent=t}
 async function openCamera(){
   $('cam').classList.remove('hid');status('Kamera startet …');camCount();
   try{
-    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}}});
+    const hi={width:{ideal:3840},height:{ideal:2160}};
+    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},...hi}});
+    // 0,5-Kamera (Ultraweitwinkel) bevorzugen
+    try{
+      const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+      const uw=devs.find(d=>/ultra|weitwinkel/i.test(d.label)&&!/front|vorder/i.test(d.label));
+      const cur=stream.getVideoTracks()[0];
+      if(uw&&cur.getSettings().deviceId!==uw.deviceId){
+        const s2=await navigator.mediaDevices.getUserMedia({audio:false,video:{deviceId:{exact:uw.deviceId},...hi}});
+        stream.getTracks().forEach(t=>t.stop());stream=s2;
+      }else{
+        const caps=cur.getCapabilities?cur.getCapabilities():{};
+        if(caps.zoom&&caps.zoom.min<1)await cur.applyConstraints({advanced:[{zoom:Math.max(caps.zoom.min,.5)}]});
+      }
+    }catch(e){}
     vid.srcObject=stream;await vid.play();
   }catch(e){
     closeCamera();toast('Die Kamera ist nicht freigegeben. Bitte in den Einstellungen erlauben oder ein Foto aufnehmen.',5000);
@@ -154,8 +169,8 @@ $('list').addEventListener('click',e=>{const b=e.target.closest('.pg');if(!b)ret
 const closeSheet=()=>$('pgSheet').classList.add('hid');
 $('pgOk').onclick=closeSheet;
 $('pgSheet').addEventListener('click',e=>{if(e.target.id==='pgSheet')closeSheet()});
-$('pgDel').onclick=async()=>{const [p]=pages.splice(sel,1);URL.revokeObjectURL(p.url);await st('del',p.id);pdfJob=null;closeSheet();toast('Seite gelöscht');openReview();updateHome()};
-$('pgRot').onclick=async()=>{const p=pages[sel];busy(true,'Wird gedreht …');await sleep(30);await ensureSrc(p);p.rot=(p.rot+1)%4;await finishPage(p);persist(p);pdfJob=null;busy(false);$('pgImg').src=p.url;drawList();buildPdf()};
+$('pgDel').onclick=async()=>{const [p]=pages.splice(sel,1);URL.revokeObjectURL(p.url);await st('del',p.id);invalidate();closeSheet();toast('Seite gelöscht');openReview();updateHome()};
+$('pgRot').onclick=async()=>{const p=pages[sel];busy(true,'Wird gedreht …');await sleep(30);await ensureSrc(p);p.rot=(p.rot+1)%4;await finishPage(p);persist(p);invalidate();busy(false);$('pgImg').src=p.url;drawList();buildPdf()};
 $('pgCorners').onclick=async()=>{const p=pages[sel];busy(true,'Moment …');await ensureSrc(p);busy(false);closeSheet();openEditor(p)};
 
 /* ---------- Ecken anpassen ---------- */
@@ -188,13 +203,37 @@ stage.addEventListener('pointerup',endDrag);stage.addEventListener('pointercance
 addEventListener('resize',()=>{if(ed)layout()});
 $('edCancel').onclick=()=>{ed=null;$('ed').classList.add('hid')};
 $('edOk').onclick=async()=>{const p=ed.p;p.quad=ed.quad;ed=null;$('ed').classList.add('hid');busy(true,'Seite wird verbessert …');await sleep(30);
-  await finishPage(p);persist(p);pdfJob=null;busy(false);drawList();buildPdf()};
+  await finishPage(p);persist(p);invalidate();busy(false);drawList();buildPdf()};
 
 /* ---------- Speichern ---------- */
+/* Wasserzeichen: genau der eingegebene Text, schräg und halbdurchsichtig über die ganze Seite */
+const wmText=()=>{const v=$('wm').value;return v.trim()?v:''};
+async function stamp(p,text){
+  const im=await loadImage(p.jpg),c=document.createElement('canvas');c.width=im.width;c.height=im.height;
+  const x=c.getContext('2d');x.drawImage(im,0,0);
+  const W=c.width,H=c.height,diag=Math.hypot(W,H);
+  let fs=Math.max(W*.035,Math.min(W*.075,diag*1.1/Math.max(6,text.length)));
+  x.save();x.translate(W/2,H/2);x.rotate(-Math.atan2(H,W));
+  x.font=`700 ${fs}px "Instrument Sans",Arial,sans-serif`;x.textAlign='center';x.textBaseline='middle';
+  x.fillStyle='rgba(110,110,110,.30)';x.strokeStyle='rgba(255,255,255,.35)';x.lineWidth=Math.max(1,fs/30);
+  const tw=x.measureText(text).width+fs*2.5,gap=fs*3.2;
+  for(let row=-Math.ceil(diag/gap/2),r=0;row<=Math.ceil(diag/gap/2);row++,r++){
+    const off=(r%2)*tw/2;
+    for(let xx=-diag/2-tw+off;xx<diag/2+tw;xx+=tw){x.strokeText(text,xx,row*gap);x.fillText(text,xx,row*gap)}}
+  x.restore();
+  return {jpg:await toBlob(c,.85),w:W,h:H};
+}
+function buildOut(){
+  if(outJob)return outJob;
+  const snap=pages.slice(),text=wmText();
+  outJob=(async()=>{if(!text)return snap.map(p=>({jpg:p.jpg,w:p.w,h:p.h}));const o=[];for(const p of snap)o.push(await stamp(p,text));return o})();
+  outJob.catch(()=>{outJob=null});
+  return outJob;
+}
 function buildPdf(){
   if(pdfJob)return pdfJob;
-  const snap=pages.slice();
   pdfJob=(async()=>{
+    const snap=await buildOut();
     if(!window.jspdf)throw new Error('nolib');
     const {jsPDF}=window.jspdf;let doc=null;
     for(const p of snap){const land=p.w>p.h,pw=land?297:210,ph=land?210:297;
@@ -206,6 +245,11 @@ function buildPdf(){
   pdfJob.catch(()=>{pdfJob=null});
   return pdfJob;
 }
+let wmT=0;
+let wmURL=null;
+$('wm').addEventListener('input',()=>{invalidate();clearTimeout(wmT);wmT=setTimeout(async()=>{buildPdf();
+  const pv=$('wmPrev');if(!wmText()||!pages.length){pv.classList.add('hid');return}
+  try{const o=await buildOut();if(wmURL)URL.revokeObjectURL(wmURL);wmURL=URL.createObjectURL(o[0].jpg);pv.src=wmURL;pv.classList.remove('hid')}catch(e){}},500)});
 const canShareFiles=f=>{try{return !!(navigator.canShare&&navigator.canShare({files:f}))}catch(e){return false}};
 function anchorSave(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000)}
 function finished(kind){
@@ -236,11 +280,14 @@ $('bPdf').onclick=async()=>{
   catch(e){toast('PDF konnte nicht erstellt werden. Bitte nochmal tippen.');return}
   saveFiles([new File([blob],`Scan ${today()}.pdf`,{type:'application/pdf'})],'pdf');
 };
-$('bPics').onclick=()=>{
-  const files=pages.map((p,i)=>new File([p.jpg],`Scan ${today()} Seite ${i+1}.jpg`,{type:'image/jpeg'}));
+$('bPics').onclick=async()=>{
+  let out;
+  try{out=await Promise.race([buildOut(),sleep(15000).then(()=>{throw 0})])}
+  catch(e){toast('Bilder konnten nicht erstellt werden. Bitte nochmal tippen.');return}
+  const files=out.map((p,i)=>new File([p.jpg],`Scan ${today()} Seite ${i+1}.jpg`,{type:'image/jpeg'}));
   saveFiles(files,'pics');
 };
-$('bNew').onclick=async()=>{for(const p of pages)URL.revokeObjectURL(p.url);pages=[];pdfJob=null;await st('clear');updateHome();show('home')};
+$('bNew').onclick=async()=>{$('wm').value='';$('wmPrev').classList.add('hid');for(const p of pages)URL.revokeObjectURL(p.url);pages=[];invalidate();await st('clear');updateHome();show('home')};
 $('bBack').onclick=()=>openReview();
 
 /* ---------- Start ---------- */
