@@ -55,8 +55,8 @@ function support(q,G,w,h){
   return .5*mean+.5*min;
 }
 /* Jede Seite genau auf die Kante legen, Ecken = Schnitt der Geraden */
-function refineQuad(q,G,w,h){
-  const lines=[],diag=Math.hypot(w,h),R=Math.max(4,Math.round(diag*.012));
+function refineQuad(q,G,w,h,rf=.012,maxMove=.03){
+  const lines=[],diag=Math.hypot(w,h),R=Math.max(4,Math.round(diag*rf));
   for(let s=0;s<4;s++){const a=q[s],b=q[(s+1)%4],L=Math.hypot(b[0]-a[0],b[1]-a[1]);
     const tx=(b[0]-a[0])/L,ty=(b[1]-a[1])/L,nx=-ty,ny=tx,N=Math.min(120,Math.max(30,L/6|0));
     // Vorzeichen der Kante bestimmen (hell innen / dunkel außen oder umgekehrt)
@@ -80,7 +80,7 @@ function refineQuad(q,G,w,h){
     if(!l1||!l2){out.push(q[i]);continue}
     const det=l1.dx*l2.dy-l1.dy*l2.dx;if(Math.abs(det)<1e-3){out.push(q[i]);continue}
     const t=((l2.mx-l1.mx)*l2.dy-(l2.my-l1.my)*l2.dx)/det,p=[l1.mx+l1.dx*t,l1.my+l1.dy*t];
-    out.push(Math.hypot(p[0]-q[i][0],p[1]-q[i][1])<diag*.03?p:q[i])}
+    out.push(Math.hypot(p[0]-q[i][0],p[1]-q[i][1])<diag*maxMove?p:q[i])}
   return out;
 }
 
@@ -202,3 +202,30 @@ function pageAspect(q,W,H){
   for(const t of [Math.SQRT2,11/8.5]){if(Math.abs(L-t)/t<.06)return r>=1?t:1/t}
   return r;
 }
+
+/* Trainierte KI (DocCornerNet über scanic, MIT): findet das Blatt auch in schwierigen Fotos.
+   Danach legen wir die Kanten wieder genau auf die echten Blattkanten. */
+let mlMod=null;
+function mlLoad(){return mlMod||(mlMod=import(new URL('ml/scanic-mlDetector.js',location.href).href).then(async m=>{await m.initializeMl({assetBaseUrl:new URL('ml/',location.href).href});return m}).catch(e=>{mlMod=null;throw e}))}
+async function mlCorners(src){
+  try{const m=await mlLoad();const r=await m.detectDocumentMl(src,{assetBaseUrl:new URL('ml/',location.href).href,minScore:0});
+    if(!r||!r.corners)return null;const c=r.corners;
+    return {q:[[c.topLeft.x,c.topLeft.y],[c.topRight.x,c.topRight.y],[c.bottomRight.x,c.bottomRight.y],[c.bottomLeft.x,c.bottomLeft.y]],score:r.score==null?1:r.score}}
+  catch(e){return null}
+}
+async function detectBest(src){
+  const [W,H]=srcSize(src),base=detect(src);
+  const ml=await mlCorners(src);
+  if(!ml||ml.score<.5)return base;
+  const hs=Math.min(1,1800/Math.max(W,H)),hi=grabGray(src,hs),HG=boxBlur(hi.g,hi.w,hi.h,1);
+  const mq=orderQuad(ml.q).map(p=>[p[0]*hs,p[1]*hs]);
+  let mr=refineQuad(mq,HG,hi.w,hi.h,.03,.06);mr=refineQuad(mr,HG,hi.w,hi.h,.012,.03);
+  const cands=[{q:mr,b:.02,ml:true},{q:mq,b:0,ml:true}];
+  // Klassische Erkennung nur, wenn sie nicht bloß einen Teil innerhalb des Blatts gefunden hat
+  if(base.found){const bq=base.quad.map(p=>[p[0]*hs,p[1]*hs]);if(polyArea(bq)>=polyArea(mq)*.75)cands.push({q:bq,b:.01,ml:false})}
+  let best=null,bs=-1;
+  for(const c of cands){if(!isConvexOk(c.q))continue;const sc=support(c.q,HG,hi.w,hi.h)+c.b;if(sc>bs){bs=sc;best=c}}
+  if(!best)return base;
+  return {quad:best.q.map(p=>[Math.min(W,Math.max(0,p[0]/hs)),Math.min(H,Math.max(0,p[1]/hs))]),found:true,score:bs,ml:best.ml};
+}
+setTimeout(()=>{mlLoad().catch(()=>{})},1500);

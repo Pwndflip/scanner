@@ -63,7 +63,7 @@ async function importFiles(files){
   let miss=0;
   if(!CV){busy(true,'Erkennung wird geladen …');await Promise.race([cvReady,sleep(15000)])}
   for(let i=0;i<files.length;i++){busy(true,files.length>1?`Seite ${i+1} von ${files.length} wird verbessert …`:'Seite wird verbessert …');await sleep(30);
-    try{const src=await loadImage(files[i]);const d=detect(src);if(!d.found)miss++;await makePage(src,d.quad,d.found)}catch(e){toast(e.message)}}
+    try{const src=await loadImage(files[i]);const d=await detectBest(src);if(!d.found)miss++;await makePage(src,d.quad,d.found)}catch(e){toast(e.message)}}
   busy(false);openReview();
   if(miss)toast(miss===1?'Bei einer Seite war der Rand unklar. Tippe sie an und dann „Ecken anpassen“.':`Bei ${miss} Seiten war der Rand unklar. Tippe sie an und dann „Ecken anpassen“.`,5000);
 }
@@ -147,7 +147,7 @@ async function capture(manual){
   status('Seite wird verbessert …');await sleep(30);
   if(!CV){status('Erkennung wird geladen …');await Promise.race([cvReady,sleep(15000)])}
   c=fit(c,3000);const sc=c.width/vid.videoWidth;
-  let d=detect(c);
+  let d=await detectBest(c);
   if(!d.found&&lq)d={quad:lq.map(p=>[p[0]*sc,p[1]*sc]),found:true};
   if(!d.found)d.quad=fullQuad(c.width,c.height);
   await makePage(c,d.quad,d.found);

@@ -5,3 +5,8 @@ Ganz einfacher Dokumentscanner im Browser. Kamera aufs Blatt halten, die App erk
 Alles läuft auf dem Gerät, es werden keine Bilder hochgeladen.
 
 Auf dem iPhone: Adresse in Safari öffnen → Teilen → „Zum Home-Bildschirm“.
+
+## Verwendete Bausteine
+- [OpenCV.js](https://opencv.org/) (Apache 2.0) – Kanten- und Konturerkennung
+- [scanic](https://github.com/marquaye/scanic) / scanic-ml mit DocCornerNet (MIT) – trainierte Erkennung der Blattecken, läuft im Browser
+- [jsPDF](https://github.com/parallax/jsPDF) (MIT) – PDF-Erstellung
