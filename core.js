@@ -173,16 +173,36 @@ function enhance(c){
   // leichte Schärfung über Helligkeit
   const L=new Float32Array(w*h);for(let i=0,j=0;i<L.length;i++,j+=4)L[i]=D[j]*.299+D[j+1]*.587+D[j+2]*.114;
   const Lb=boxBlur(L,w,h,1);
-  const lut=new Uint8Array(512);for(let i=0;i<512;i++){let v=(i/2-20)/(238-20);v=Math.max(0,Math.min(1,v));v=Math.pow(v,1.12);lut[i]=Math.round(v*255)}
+  // 1. Helligkeit relativ zum Papier (Schatten weg)
+  const N=new Float32Array(w*h),BG=new Float32Array(w*h);
   for(let y=0;y<h;y++){const gy=Math.min(sh-1,y/s),y0=gy|0,y1=Math.min(sh-1,y0+1),fy=gy-y0;
     for(let xx=0;xx<w;xx++){const gx=Math.min(sw-1,xx/s),x0=gx|0,x1=Math.min(sw-1,x0+1),fx=gx-x0;
-      const b=Math.max(50,(bg[y0*sw+x0]*(1-fx)+bg[y0*sw+x1]*fx)*(1-fy)+(bg[y1*sw+x0]*(1-fx)+bg[y1*sw+x1]*fx)*fy);
-      const i=y*w+xx,j=i*4,sh2=(L[i]-Lb[i])*.5,k=255/b;
-      let R=(D[j]+sh2)*k,G=(D[j+1]+sh2)*k,B=(D[j+2]+sh2)*k;
-      // fast weiße, kaum farbige Stellen ganz weiß; Grautöne neutral
-      const mx=Math.max(R,G,B),mn=Math.min(R,G,B);
-      {const m=(R+G+B)/3;if(mx-mn<24){R=G=B=m}else{R=m+(R-m)*.7;G=m+(G-m)*.7;B=m+(B-m)*.7}}
-      D[j]=lut[Math.max(0,Math.min(511,R*2|0))];D[j+1]=lut[Math.max(0,Math.min(511,G*2|0))];D[j+2]=lut[Math.max(0,Math.min(511,B*2|0))]}}
+      const i=y*w+xx,b=Math.max(40,(bg[y0*sw+x0]*(1-fx)+bg[y0*sw+x1]*fx)*(1-fy)+(bg[y1*sw+x0]*(1-fx)+bg[y1*sw+x1]*fx)*fy);
+      BG[i]=b;N[i]=(L[i]+(L[i]-Lb[i])*.6)/b}}
+  // Weißabgleich: Papierfarbe (helle Stellen) wird neutral weiß
+  let pr=0,pg=0,pb=0,pn=0;for(let i=0,j=0;i<N.length;i+=7,j+=28)if(N[i]>.9){pr+=D[j];pg+=D[j+1];pb+=D[j+2];pn++}
+  const wb=pn?[ (pr+pg+pb)/3/pr,(pr+pg+pb)/3/pg,(pr+pg+pb)/3/pb ].map(v=>Math.min(1.4,Math.max(.7,v))):[1,1,1];
+  const C=new Uint8Array(w*h);for(let i=0,j=0;i<C.length;i++,j+=4){const r=D[j]*wb[0],g2=D[j+1]*wb[1],b2=D[j+2]*wb[2],k=255/BG[i];C[i]=Math.min(255,(Math.max(r,g2,b2)-Math.min(r,g2,b2))*k)}
+  {const Cb=boxBlur(boxBlur(C,w,h,3),w,h,3);for(let i=0;i<C.length;i++)C[i]=Cb[i]}
+  const N0=N.slice();
+  // 2. Örtlicher Dunkelwert (wie dunkel ist die Schrift hier?) -> auch blasse, kleine Schrift wird schwarz
+  const mn=new Float32Array(sw*sh).fill(1);
+  for(let y=0;y<h;y+=2)for(let xx=0;xx<w;xx+=2){const i=y*w+xx;if(C[i]>25)continue;const k=Math.min(sh-1,y/s|0)*sw+Math.min(sw-1,xx/s|0),v=N[i];if(v<mn[k])mn[k]=v}
+  const mn2=new Float32Array(sw*sh);
+  for(let y=0;y<sh;y++)for(let xx=0;xx<sw;xx++){let m=1;for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const yy=y+dy,x2=xx+dx;if(yy<0||yy>=sh||x2<0||x2>=sw)continue;const v=mn[yy*sw+x2];if(v<m)m=v}mn2[y*sw+xx]=Math.min(.6,m)}
+  const LM=boxBlur(boxBlur(mn2,sw,sh,2),sw,sh,2);
+  for(let y=0;y<h;y++){const gy=Math.min(sh-1,y/s),y0=gy|0,y1=Math.min(sh-1,y0+1),fy=gy-y0;
+    for(let xx=0;xx<w;xx++){const gx=Math.min(sw-1,xx/s),x0=gx|0,x1=Math.min(sw-1,x0+1),fx=gx-x0;
+      const lm=(LM[y0*sw+x0]*(1-fx)+LM[y0*sw+x1]*fx)*(1-fy)+(LM[y1*sw+x0]*(1-fx)+LM[y1*sw+x1]*fx)*fy,i=y*w+xx;
+      N[i]=(N[i]-lm)/(1-lm)}}
+  const bp=.08,wp=.9;
+  const lut=new Float32Array(1024);for(let k=0;k<1024;k++){const n=k/800;let t=(n-bp)/(wp-bp);t=Math.max(0,Math.min(1,t));lut[k]=Math.pow(t,1.5)}
+  // 3. Farben behalten, aber dezent (leicht entsättigt), Papier rein weiß
+  for(let i=0,j=0;i<N.length;i++,j+=4){const cw=Math.max(0,Math.min(1,(C[i]-15)/25)),n=Math.max(.001,N[i]*(1-cw)+Math.min(1,N0[i]*1.05)*cw);
+    const o=cw>0?(1-cw)*lut[Math.max(0,Math.min(1023,n*800|0))]+cw*Math.pow(Math.min(1,n),1.7):lut[Math.max(0,Math.min(1023,n*800|0))],k=255/BG[i];
+    let R=D[j]*k*wb[0],G=D[j+1]*k*wb[1],B=D[j+2]*k*wb[2];const m=(R+G+B)/3,mx=Math.max(R,G,B),mn=Math.min(R,G,B);
+    const sat=(mx-mn)<30?0:.85;R=m+(R-m)*sat;G=m+(G-m)*sat;B=m+(B-m)*sat;
+    const f=o*255/Math.max(1,m);D[j]=Math.min(255,R*f);D[j+1]=Math.min(255,G*f);D[j+2]=Math.min(255,B*f)}
   x.putImageData(id,0,0);return c;
 }
 function processPage(src,quad,rot){return enhance(rotate(warp(src,quad),rot))}
